@@ -2,6 +2,8 @@
 
 #include <curl/curl.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <memory>
 #include <stdexcept>
@@ -10,6 +12,9 @@
 #include <vector>
 
 namespace {
+
+constexpr long kConnectTimeoutSeconds = 5;
+constexpr long kTotalTimeoutSeconds = 15;
 
 struct CurlHandleDeleter {
     void operator()(CURL* curl) const {
@@ -41,6 +46,33 @@ std::size_t write_callback(
         static_cast<std::string*>(user_data);
 
     response->append(data, total_bytes);
+
+    return total_bytes;
+}
+
+std::size_t header_callback(
+    char* data,
+    std::size_t size,
+    std::size_t count,
+    void* user_data
+) {
+    const std::size_t total_bytes = size * count;
+
+    auto* headers =
+        static_cast<std::vector<std::string>*>(user_data);
+
+    std::string line(data, total_bytes);
+
+    while (
+        !line.empty() &&
+        (line.back() == '\r' || line.back() == '\n')
+    ) {
+        line.pop_back();
+    }
+
+    if (!line.empty()) {
+        headers->push_back(std::move(line));
+    }
 
     return total_bytes;
 }
@@ -93,11 +125,12 @@ std::string url_encode(
     return result;
 }
 
-std::string perform_request(
+HttpResponse perform_request(
     CURL* curl,
     curl_slist* header_list
 ) {
-    std::string response;
+    std::string body;
+    std::vector<std::string> response_headers;
 
     curl_easy_setopt(
         curl,
@@ -108,13 +141,37 @@ std::string perform_request(
     curl_easy_setopt(
         curl,
         CURLOPT_WRITEDATA,
-        &response
+        &body
+    );
+
+    curl_easy_setopt(
+        curl,
+        CURLOPT_HEADERFUNCTION,
+        header_callback
+    );
+
+    curl_easy_setopt(
+        curl,
+        CURLOPT_HEADERDATA,
+        &response_headers
     );
 
     curl_easy_setopt(
         curl,
         CURLOPT_FOLLOWLOCATION,
         1L
+    );
+
+    curl_easy_setopt(
+        curl,
+        CURLOPT_CONNECTTIMEOUT,
+        kConnectTimeoutSeconds
+    );
+
+    curl_easy_setopt(
+        curl,
+        CURLOPT_TIMEOUT,
+        kTotalTimeoutSeconds
     );
 
     curl_easy_setopt(
@@ -135,7 +192,7 @@ std::string perform_request(
         curl_easy_perform(curl);
 
     if (result != CURLE_OK) {
-        throw std::runtime_error(
+        throw HttpTransportError(
             std::string("HTTP request failed: ") +
             curl_easy_strerror(result)
         );
@@ -149,23 +206,18 @@ std::string perform_request(
         &status_code
     );
 
-    if (status_code < 200 || status_code >= 300) {
-        throw std::runtime_error(
-            "HTTP request returned status " +
-            std::to_string(status_code) +
-            ": " +
-            response
-        );
-    }
-
-    return response;
+    return HttpResponse{
+        status_code,
+        std::move(body),
+        std::move(response_headers)
+    };
 }
 
-} // namespace
-
-std::string http_get(
+HttpResponse request_with_method(
     const std::string& url,
-    const std::vector<std::string>& headers
+    const std::vector<std::string>& headers,
+    const std::string& method,
+    const std::string& body
 ) {
     CurlHandle curl(curl_easy_init());
 
@@ -184,10 +236,163 @@ std::string http_get(
         url.c_str()
     );
 
+    curl_easy_setopt(
+        curl.get(),
+        CURLOPT_CUSTOMREQUEST,
+        method.c_str()
+    );
+
+    if (!body.empty()) {
+        curl_easy_setopt(
+            curl.get(),
+            CURLOPT_POSTFIELDS,
+            body.c_str()
+        );
+
+        curl_easy_setopt(
+            curl.get(),
+            CURLOPT_POSTFIELDSIZE,
+            static_cast<long>(body.size())
+        );
+    }
+
     return perform_request(
         curl.get(),
         header_list.get()
     );
+}
+
+} // namespace
+
+HttpTransportError::HttpTransportError(
+    const std::string& message
+)
+    : std::runtime_error(message) {
+}
+
+std::string url_encode_component(
+    const std::string& value
+) {
+    CurlHandle curl(curl_easy_init());
+
+    if (!curl) {
+        throw std::runtime_error(
+            "Failed to initialize libcurl"
+        );
+    }
+
+    return url_encode(curl.get(), value);
+}
+
+std::optional<std::string> find_header(
+    const HttpResponse& response,
+    const std::string& name
+) {
+    for (const std::string& line : response.headers) {
+        const std::size_t separator = line.find(':');
+
+        if (separator == std::string::npos) {
+            continue;
+        }
+
+        const std::string key =
+            line.substr(0, separator);
+
+        const bool matches =
+            key.size() == name.size() &&
+            std::equal(
+                key.begin(),
+                key.end(),
+                name.begin(),
+                [](char left, char right) {
+                    return
+                        std::tolower(
+                            static_cast<unsigned char>(left)
+                        ) ==
+                        std::tolower(
+                            static_cast<unsigned char>(right)
+                        );
+                }
+            );
+
+        if (!matches) {
+            continue;
+        }
+
+        std::string value =
+            line.substr(separator + 1);
+
+        const std::size_t start =
+            value.find_first_not_of(" \t");
+
+        if (start == std::string::npos) {
+            return std::string{};
+        }
+
+        return value.substr(start);
+    }
+
+    return std::nullopt;
+}
+
+HttpResponse http_get_response(
+    const std::string& url,
+    const std::vector<std::string>& headers
+) {
+    return request_with_method(
+        url,
+        headers,
+        "GET",
+        ""
+    );
+}
+
+HttpResponse http_put_response(
+    const std::string& url,
+    const std::vector<std::string>& headers,
+    const std::string& body
+) {
+    return request_with_method(
+        url,
+        headers,
+        "PUT",
+        body
+    );
+}
+
+HttpResponse http_post_response(
+    const std::string& url,
+    const std::vector<std::string>& headers,
+    const std::string& body
+) {
+    return request_with_method(
+        url,
+        headers,
+        "POST",
+        body
+    );
+}
+
+std::string http_get(
+    const std::string& url,
+    const std::vector<std::string>& headers
+) {
+    const HttpResponse response =
+        http_get_response(url, headers);
+
+    if (
+        response.status_code < 200 ||
+        response.status_code >= 300
+    ) {
+        throw std::runtime_error(
+            "HTTP request returned status " +
+            std::to_string(response.status_code) +
+            ": " +
+            response.body
+        );
+    }
+
+    return response.body;
 }
 
 std::string http_post_form(
@@ -264,8 +469,23 @@ std::string http_post_form(
         static_cast<long>(body.size())
     );
 
-    return perform_request(
-        curl.get(),
-        header_list.get()
-    );
+    const HttpResponse response =
+        perform_request(
+            curl.get(),
+            header_list.get()
+        );
+
+    if (
+        response.status_code < 200 ||
+        response.status_code >= 300
+    ) {
+        throw std::runtime_error(
+            "HTTP request returned status " +
+            std::to_string(response.status_code) +
+            ": " +
+            response.body
+        );
+    }
+
+    return response.body;
 }

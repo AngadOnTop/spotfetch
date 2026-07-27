@@ -68,7 +68,10 @@ void send_browser_response(
 
 } // namespace
 
-std::string wait_for_authorization_code(int port) {
+std::string wait_for_authorization_code(
+    int port,
+    const std::string& expected_state
+) {
     int server_socket = socket(AF_INET, SOCK_STREAM, 0);
 
     if (server_socket == -1) {
@@ -219,6 +222,29 @@ std::string wait_for_authorization_code(int port) {
         throw std::runtime_error(
             "Spotify callback did not contain a code"
         );
+    }
+
+    if (!expected_state.empty()) {
+        const std::string state =
+            extract_query_value(
+                request_target,
+                "state"
+            );
+
+        if (state != expected_state) {
+            send_browser_response(
+                client_socket,
+                "400 Bad Request",
+                "OAuth state mismatch"
+            );
+
+            close(client_socket);
+            close(server_socket);
+
+            throw std::runtime_error(
+                "OAuth state parameter mismatch"
+            );
+        }
     }
 
     send_browser_response(

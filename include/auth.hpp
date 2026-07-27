@@ -10,10 +10,13 @@ struct SpotifyTokenResponse {
     int expires_in;
 };
 
+std::string generate_oauth_state();
+
 std::string build_authorization_url(
     const std::string& client_id,
     const std::string& redirect_uri,
-    const std::string& code_challenge
+    const std::string& code_challenge,
+    const std::string& state = ""
 );
 
 SpotifyTokenResponse exchange_authorization_code(

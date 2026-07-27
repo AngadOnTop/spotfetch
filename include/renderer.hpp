@@ -1,6 +1,26 @@
 #pragma once
 
+#include "config.hpp"
 #include "models.hpp"
+#include "theme.hpp"
 
-void render_dashboard(const SpotifyStats& stats);
-void render_progress_bar(int progress_seconds, int duration_seconds);
+#include <ftxui/dom/elements.hpp>
+
+ftxui::Element build_dashboard(
+    const AppState& state,
+    const Config& config,
+    const Theme& theme,
+    int terminal_width
+);
+
+void print_static_output(
+    const AppState& state,
+    const Config& config,
+    const Theme& theme
+);
+
+void print_compact_output(
+    const AppState& state,
+    const Config& config,
+    const Theme& theme
+);

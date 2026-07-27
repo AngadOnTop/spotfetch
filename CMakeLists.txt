@@ -9,16 +9,32 @@ find_package(CURL REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(OpenSSL REQUIRED)
 
+include(FetchContent)
+
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+
+FetchContent_Declare(
+    ftxui
+    GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
+    GIT_TAG v7.0.1
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_MakeAvailable(ftxui)
+
 add_executable(spotfetch
     src/main.cpp
+    src/app.cpp
     src/renderer.cpp
-    src/mock_data.cpp
     src/http_client.cpp
     src/spotify_client.cpp
     src/pkce.cpp
     src/auth.cpp
     src/callback_server.cpp
     src/token_store.cpp
+    src/config.cpp
+    src/command_queue.cpp
+    src/theme.cpp
 )
 
 target_include_directories(
@@ -33,4 +49,12 @@ target_link_libraries(
     CURL::libcurl
     nlohmann_json::nlohmann_json
     OpenSSL::Crypto
+    ftxui::screen
+    ftxui::dom
+    ftxui::component
+)
+
+install(
+    TARGETS spotfetch
+    RUNTIME DESTINATION bin
 )

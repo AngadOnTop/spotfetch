@@ -4,6 +4,7 @@
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -33,10 +34,33 @@ std::string url_encode(
 
 } // namespace
 
+std::string generate_oauth_state() {
+    const std::string chars =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "abcdefghijklmnopqrstuvwxyz"
+        "0123456789";
+
+    std::random_device random_device;
+    std::uniform_int_distribution<std::size_t> distribution(
+        0,
+        chars.size() - 1
+    );
+
+    std::string state;
+    state.reserve(32);
+
+    for (int i = 0; i < 32; ++i) {
+        state += chars[distribution(random_device)];
+    }
+
+    return state;
+}
+
 std::string build_authorization_url(
     const std::string& client_id,
     const std::string& redirect_uri,
-    const std::string& code_challenge
+    const std::string& code_challenge,
+    const std::string& state
 ) {
     CURL* curl = curl_easy_init();
 
@@ -51,7 +75,9 @@ std::string build_authorization_url(
             "user-read-private "
             "user-read-email "
             "user-top-read "
-            "user-read-currently-playing";
+            "user-read-currently-playing "
+            "user-read-playback-state "
+            "user-modify-playback-state";
 
         const std::string url =
             "https://accounts.spotify.com/authorize"
@@ -69,7 +95,10 @@ std::string build_authorization_url(
             "&code_challenge_method=S256"
 
             "&code_challenge=" +
-            url_encode(curl, code_challenge);
+            url_encode(curl, code_challenge) +
+
+            "&state=" +
+            url_encode(curl, state);
 
         curl_easy_cleanup(curl);
 
